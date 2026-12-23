@@ -550,8 +550,8 @@ runs:
     # claude-code-actionは自前でClaude Code CLIをインストールするが、
     # そのバージョンはaction側にハードコードされているため、
     # `v1.0.145`固定だとClaude Codeも`2.1.174`から上がらない。
-    # Opus 5.5はClaude Code`2.1.280`で追加されて`opus`エイリアスの解決先になったので、
-    # `2.1.174`のままでは`model: opus`がOpus 4系のままになる。
+    # Claude Code`2.1.354`でOpus 5.6が追加されて`opus`エイリアスの解決先になったので、
+    # `2.1.174`のままでは`model: opus`が最新のOpusにならずOpus 4系のままになる。
     # `path_to_claude_code_executable`を渡すとclaude-code-action側のインストールは、
     # 丸ごとスキップされてここでインストールしたバイナリが使われるため、
     # actionのバージョンを固定したままClaude Codeだけ新しく出来る。
@@ -567,12 +567,12 @@ runs:
       id: claude-code
       shell: bash
       env:
-        # Opus 5.5を使うには`2.1.280`以上が必要。
+        # Opus 5.6を使うには`2.1.354`以上が必要。
         # <https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md>
-        CLAUDE_CODE_VERSION: "2.1.328"
+        CLAUDE_CODE_VERSION: "2.1.357"
         # バージョンを上げる時は以下のコマンドで取り直す。
         # curl -fsSL https://downloads.claude.ai/claude-code-releases/<version>/manifest.json | sha256sum
-        CLAUDE_CODE_MANIFEST_SHA256: "b94760a7ad96de4998334fd15149d6d9df5fa964c94b6990edf402f8a7562ca8"
+        CLAUDE_CODE_MANIFEST_SHA256: "b922c68cd02e01dff4c88dc94e1ea419a22e03ba501337cf61daed1e1c49366f"
       run: |
         case "$(uname -s)" in
           Darwin) os=darwin ;;
