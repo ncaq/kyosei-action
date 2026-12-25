@@ -770,10 +770,31 @@ They are left alone because they only read the repository.
 Add `Bash(git diff:*)`, `Bash(git log:*)` and `Bash(git show:*)` to the deny list
 to take them away as well.
 
+Setting `allowed_non_write_users` also makes claude-code-action remove
+the Anthropic, cloud provider and GitHub Actions secrets from the environment of the subprocesses Claude Code starts,
+on a best-effort basis,
+and isolate those subprocesses in a PID namespace when bubblewrap is available on a Linux runner.
+
+### What the checkout exposes
+
+claude-code-action
+[advises against](https://github.com/anthropics/claude-code-action/blob/v1.0.145/docs/security.md#using-this-action-with-pull_request_target-or-workflow_run)
+checking out an untrusted revision into the root of the workspace,
+and suggests a subdirectory instead.
+The workflow above does it anyway,
+because the reviewers resolve the paths in the diff against the root of the workspace
+and would otherwise read the files of the base branch.
+
+What keeps this from running the code of the fork is that
 claude-code-action replaces the files that Claude Code loads at startup,
 such as `.claude/`, `.mcp.json` and `CLAUDE.md`,
 with the versions of the base branch before it starts Claude Code.
-A fork cannot change the hooks, the MCP servers or the instructions of the review through them.
+A fork cannot change the hooks or the MCP servers of the review through them.
+
+Only the paths at the root of the repository are replaced.
+A `CLAUDE.md` in a subdirectory still comes from the pull request,
+and Claude Code loads it when it reads files there,
+so treat it like the rest of the diff: text the author controls.
 
 ### What the approval does not do
 
