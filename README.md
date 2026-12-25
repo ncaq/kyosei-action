@@ -407,6 +407,7 @@ such as the diff, the title and the comments,
 so a successful prompt injection reaches all of the above.
 Replace this default with a stricter policy when you review untrusted input,
 fork pull requests in particular.
+See [Reviewing pull requests from forks](#reviewing-pull-requests-from-forks) for an example.
 
 ###### GitHub MCP
 
@@ -619,6 +620,175 @@ To add tools without replacing the defaults, use `additional_allowed_tools`:
 | ---------------- | ------------------------------------------------ |
 | `execution_file` | Path to the Claude Code execution output file    |
 | `session_id`     | Claude Code session ID for resuming conversation |
+
+## Reviewing pull requests from forks
+
+The workflows above do not review pull requests from forks.
+GitHub withholds secrets from `pull_request` runs triggered by a fork
+and makes their `GITHUB_TOKEN` read-only,
+so the action stops at input validation with no credential available.
+
+To review them anyway, run the review on `pull_request_target`
+and put the job behind an environment that requires approval.
+`pull_request_target` runs in the context of the base repository with its secrets,
+which is why GitHub documents it as a high-risk event.
+Read [Securely using pull_request_target](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)
+before you adopt this setup.
+
+The workflow below follows from how GitHub Actions, claude-code-action and Claude Code are documented to behave,
+but it has not been exercised against a real fork pull request by this project.
+Try it with a fork pull request of your own before you rely on it,
+and check in particular that the review is still posted with the narrowed tools.
+
+### Create an environment
+
+Create an [environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+in the repository settings, for example `kyosei-fork-review`.
+
+- Add maintainers as required reviewers.
+  The job waits until one of them approves the run.
+- Store `CLAUDE_CODE_OAUTH_TOKEN` (or `ANTHROPIC_API_KEY`) as a secret of that environment.
+  A job can read an environment secret only after the run is approved.
+
+Every push to the pull request starts a new run that needs a new approval.
+
+### Allow the `pull_request_target` event
+
+In public repositories the default event policy of GitHub blocks `pull_request_target`.
+Configure an event policy that allows it,
+as described in the "Default policy for `pull_request_target`" section of the document linked above.
+Private and internal repositories are not affected.
+
+### Add the workflow
+
+Use the Composite Action directly.
+The Reusable Workflow cannot be used here because its checkout step takes no `ref`,
+so under `pull_request_target` it checks out the default branch of the base repository
+and the reviewers would read files that do not contain the change.
+
+```yaml
+name: Kyosei (fork)
+
+on:
+  pull_request_target:
+    # Only opened and synchronize to avoid duplicate reviews
+    # on the same revision from ready_for_review or reopened events.
+    types: [opened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: kyosei-fork-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Pull requests from the repository itself are reviewed by the usual workflow.
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    # The environment gates the whole job:
+    # no secret is exposed until a required reviewer approves the run.
+    environment: kyosei-fork-review
+    runs-on: ubuntu-26.04
+    # custom_github_token is passed below, so the OIDC exchange is skipped
+    # and id-token: write is not needed.
+    permissions:
+      contents: read # Read repository contents for checkout
+      pull-requests: write # Post the review with the job token
+    timeout-minutes: 60
+    steps:
+      # Check out the revision of the pull request so that the reviewers read the changed files.
+      # actions/checkout refuses this under pull_request_target
+      # unless allow-unsafe-pr-checkout is set.
+      # Only set it in this gated job, and never run the checked out code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 50
+          ref: ${{ github.event.pull_request.head.sha }}
+          allow-unsafe-pr-checkout: true
+      - uses: ncaq/kyosei-action@v3.2.0
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # allowed_non_write_users only works together with custom_github_token.
+          custom_github_token: ${{ github.token }}
+          # The author of a fork pull request has no write permission,
+          # and claude-code-action refuses such an actor unless it is allowed here.
+          # The environment approval takes over the role of that check.
+          allowed_non_write_users: "*"
+          # The default "*" would also let any bot trigger the review.
+          allowed_bots: ""
+          # Leave out the research and nix-tasuke plugins and their MCP servers.
+          plugin_name: kyosei@konoka
+          # Deny rules take precedence over every allow rule,
+          # including the tools that the reviewer skills grant themselves.
+          settings: |
+            {
+              "permissions": {
+                "deny": [
+                  "Edit",
+                  "Skill(research:research)",
+                  "Skill(research:survey)",
+                  "WebFetch",
+                  "WebSearch",
+                  "Write"
+                ]
+              }
+            }
+          # No unrestricted Bash.
+          # The kyosei skill grants itself the commands it runs.
+          allowed_tools: |
+            Bash(get-review-info:*)
+            Bash(submit-review:*)
+            Read
+            Skill
+            mcp__github__get_issue
+            mcp__github__get_issue_comments
+            mcp__github__get_pull_request
+            mcp__github__get_pull_request_diff
+            mcp__github__get_pull_request_files
+            mcp__github__get_pull_request_review_comments
+            mcp__github__get_pull_request_reviews
+```
+
+Add the opposite condition to the job of your existing `pull_request` workflow,
+so that it does not fail on fork pull requests for the lack of a credential:
+
+```yaml
+if: github.event.pull_request.head.repo.full_name == github.repository
+```
+
+### How the tools are restricted
+
+`allowed_tools` is a list of tools that run without asking, not a list of the tools that exist.
+Narrowing it alone does not take `WebFetch` or `WebSearch` away from the reviewers,
+because the reviewer skills grant those tools to themselves in their frontmatter.
+A deny rule is what removes a tool,
+which is why the workflow passes `permissions.deny` through `settings`.
+
+The dependency reviewer also grants itself `git diff`, `git log` and `git show`.
+They are left alone because they only read the repository.
+Add `Bash(git diff:*)`, `Bash(git log:*)` and `Bash(git show:*)` to the deny list
+to take them away as well.
+
+claude-code-action replaces the files that Claude Code loads at startup,
+such as `.claude/`, `.mcp.json` and `CLAUDE.md`,
+with the versions of the base branch before it starts Claude Code.
+A fork cannot change the hooks, the MCP servers or the instructions of the review through them.
+
+### What the approval does not do
+
+- Approval does not make the pull request safe.
+  The diff, the title and the comments are still text the author controls,
+  and Claude reads them next to the credentials of the job.
+  Read the diff before you approve.
+- The restrictions above narrow the ways out, but do not close them.
+  The review itself is posted to the pull request,
+  and `Read` can still reach files outside the repository.
+- Do not add steps that run the code of the pull request
+  (installing packages, building, testing) to this job.
+  Run them in a `pull_request` workflow that holds no secrets.
+- Do not use self-hosted runners for this job
+  unless they are isolated and ephemeral.
 
 ## Permissions
 
